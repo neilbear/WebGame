@@ -1,7 +1,8 @@
 import { WIDTH, HEIGHT, MAP_Y, MAP_BOTTOM } from '../config.js';
 import { CARDS } from '../data/cards.js';
 import { ENEMIES } from '../data/enemies.js';
-import { WAVES } from '../data/waves.js';
+import { RELICS } from '../data/relics.js';
+import { refundOf, isEmpowered } from '../game/Towers.js';
 import { makeButton, createCardFace } from './widgets.js';
 
 const MID_Y = (MAP_Y + MAP_BOTTOM) / 2;
@@ -12,6 +13,7 @@ export class Overlays {
     this.prep = null;
     this.modal = null;
     this.pauseLayer = null;
+    this.towerMenu = null;
   }
 
   style(size, color = '#f7ecd9', extra = {}) {
@@ -22,7 +24,7 @@ export class Overlays {
   showPrep(waveIndex) {
     this.hidePrep();
     const s = this.scene;
-    const wave = WAVES[waveIndex];
+    const wave = s.waveDef(waveIndex);
     const counts = new Map();
     for (const g of wave.groups) counts.set(g.type, (counts.get(g.type) ?? 0) + g.count);
     const lineup = [...counts].map(([type, n]) => `${ENEMIES[type].name}×${n}`).join('、');
@@ -40,6 +42,7 @@ export class Overlays {
     this.prepCountdown = s.add.text(-150, rowY, '', this.style(14, '#b9a98f')).setOrigin(0.5);
     const button = makeButton(s, 130, rowY, 210, 40, '立即開戰（Enter）', () => s.startCombat(), { size: 15 });
     this.prep = s.add.container(WIDTH / 2, MAP_Y + 78, [bg, title, sub, warn, this.prepCountdown, button]).setDepth(55);
+    this.prepBottom = MAP_Y + 78 + top + h;
   }
 
   updatePrep(msLeft) {
@@ -50,6 +53,31 @@ export class Overlays {
     this.prep?.destroy();
     this.prep = null;
     this.prepCountdown = null;
+  }
+
+  // ---------- 點守護：拆除選單 ----------
+  showTowerMenu(tower) {
+    this.hideTowerMenu();
+    const s = this.scene;
+    const refund = refundOf(tower);
+    const w = 200;
+    const h = 86;
+    const x = Math.max(w / 2 + 6, Math.min(WIDTH - w / 2 - 6, tower.x));
+    const above = tower.y - 70 - h / 2 > MAP_Y + 4;
+    const y = above ? tower.y - 64 - h / 2 : tower.y + 44 + h / 2;
+    const bg = s.add.graphics();
+    bg.fillStyle(0x1f1714, 0.95).fillRoundedRect(-w / 2, -h / 2, w, h, 10);
+    bg.lineStyle(2, 0xc89a5a, 1).strokeRoundedRect(-w / 2, -h / 2, w, h, 10);
+    const status = isEmpowered(s, tower) ? '　神威中' : tower.level >= 3 ? '　可發動神威' : '';
+    const title = s.add.text(0, -h / 2 + 10, `${tower.card.name} Lv${tower.level}${status}`, this.style(14, '#ffe3a3', { fontStyle: 'bold' })).setOrigin(0.5, 0);
+    const button = makeButton(s, 0, 14, 170, 36, `拆除（退 ${refund} 香火）`, () => s.demolish(tower), { size: 14, depth: 0 });
+    this.towerMenu = s.add.container(x, y, [bg, title, button]).setDepth(54);
+    this.towerMenu.tower = tower;
+  }
+
+  hideTowerMenu() {
+    this.towerMenu?.destroy();
+    this.towerMenu = null;
   }
 
   // ---------- 新手提示：指向某一格的脈動光圈＋說明泡泡 ----------
@@ -146,6 +174,33 @@ export class Overlays {
     this.modal = s.add.container(0, 0, items).setDepth(70);
   }
 
+  // ---------- 法寶三選一 ----------
+  showRelics(options, onPick) {
+    this.closeModal();
+    const s = this.scene;
+    const items = [s.add.rectangle(WIDTH / 2, HEIGHT / 2, WIDTH, HEIGHT, 0x0b0806, 0.78).setInteractive()];
+    items.push(s.add.text(WIDTH / 2, 110, '廟裡供奉了新的法寶', this.style(30, '#ffd166', { fontStyle: 'bold', stroke: '#3a1410', strokeThickness: 6 })).setOrigin(0.5));
+    items.push(s.add.text(WIDTH / 2, 150, '選一個帶在身上，效果持續到本局結束', this.style(15, '#e8d6b8')).setOrigin(0.5));
+    options.forEach((id, i) => {
+      const relic = RELICS[id];
+      const x = WIDTH / 2 + (i - (options.length - 1) / 2) * 290;
+      const frame = s.add.graphics();
+      frame.fillStyle(0x2a1a12, 0.95).fillRoundedRect(x - 128, 190, 256, 320, 14);
+      frame.lineStyle(2, 0xf2c14e, 1).strokeRoundedRect(x - 128, 190, 256, 320, 14);
+      items.push(frame);
+      items.push(s.add.image(x, 270, 'ui_medal').setDisplaySize(112, 112));
+      items.push(s.add.text(x, 268, relic.glyph, this.style(50, '#5a1a0c', { fontStyle: 'bold' })).setOrigin(0.5));
+      items.push(s.add.text(x, 348, relic.name, this.style(22, '#fff1d6', { fontStyle: 'bold' })).setOrigin(0.5));
+      items.push(s.add.text(x, 378, relic.desc, this.style(15, '#e8d6b8', { wordWrap: { width: 216, useAdvancedWrap: true }, align: 'center', lineSpacing: 3 })).setOrigin(0.5, 0));
+      items.push(makeButton(s, x, 476, 160, 40, '帶這個', () => onPick(id), { size: 16, depth: 0 }));
+    });
+    if (s.relics.length) {
+      const owned = s.relics.map((id) => RELICS[id].name).join('、');
+      items.push(s.add.text(WIDTH / 2, 560, `已有法寶：${owned}`, this.style(14, '#b9a98f')).setOrigin(0.5));
+    }
+    this.modal = s.add.container(0, 0, items).setDepth(70);
+  }
+
   showDeckPicker(master, mode, onPick, onCancel) {
     this.closeModal();
     const s = this.scene;
@@ -200,8 +255,9 @@ export class Overlays {
     if (paused && !this.pauseLayer) {
       const s = this.scene;
       const dim = s.add.rectangle(WIDTH / 2, MID_Y, WIDTH, MAP_BOTTOM - MAP_Y, 0x0b0806, 0.55);
-      const t = s.add.text(WIDTH / 2, MID_Y, '暫停中\n按空白鍵繼續', this.style(30, '#ffe3a3', { align: 'center', fontStyle: 'bold' })).setOrigin(0.5);
-      this.pauseLayer = s.add.container(0, 0, [dim, t]).setDepth(65);
+      const t = s.add.text(WIDTH / 2, MID_Y - 30, '暫停中\n按空白鍵繼續', this.style(30, '#ffe3a3', { align: 'center', fontStyle: 'bold' })).setOrigin(0.5);
+      const settings = makeButton(s, WIDTH / 2, MID_Y + 54, 150, 40, '設定', () => s.openSettings(), { size: 16, depth: 0 });
+      this.pauseLayer = s.add.container(0, 0, [dim, t, settings]).setDepth(65);
     } else if (!paused && this.pauseLayer) {
       this.pauseLayer.destroy();
       this.pauseLayer = null;

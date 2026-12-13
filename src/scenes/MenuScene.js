@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
 import { WIDTH, HEIGHT, FONT, fitCamera } from '../config.js';
 import { makeButton } from '../ui/widgets.js';
+import { openSettings } from '../ui/Settings.js';
 import { audio } from '../audio/Audio.js';
 
 // 網址加上 ?seed=123 可以重玩同一張隨機地圖（測試與展示用）
@@ -31,11 +32,15 @@ export class MenuScene extends Phaser.Scene {
     this.add.text(WIDTH / 2, 168, '年獸帶著百鬼來襲，用符咒卡守住土地公廟！', {
       fontFamily: FONT, fontSize: '21px', color: '#fff4dc', stroke: '#1a0c08', strokeThickness: 5,
     }).setOrigin(0.5);
-    makeButton(this, WIDTH / 2, 560, 300, 60, '開始遊戲', () => this.scene.start('Battle', { demo: false, seed: urlSeed() }), { size: 23 });
+    makeButton(this, WIDTH / 2, 560, 300, 60, '開始遊戲', () => this.scene.start('Select', { seed: urlSeed() }), { size: 23 });
     makeButton(this, WIDTH / 2, 628, 300, 48, '展示模式（從第 5 波開始）', () => this.scene.start('Battle', { demo: true, seed: urlSeed() }), { size: 16 });
     this.add.text(WIDTH / 2, 684, [
       '香火會隨時間累積，拖曳手牌到戰場出牌；同種守護疊上去可以升級。',
-      '空白鍵暫停 · F 切換 2 倍速 · 1–6 選牌 · 右鍵取消',
+      '用不到的牌丟進金爐換新牌 · 點守護可拆除 · 空白鍵暫停 · F 兩倍速',
     ].join('  ·  '), { fontFamily: FONT, fontSize: '14px', color: '#e8d6b8', align: 'center', stroke: '#1a0c08', strokeThickness: 4 }).setOrigin(0.5, 0);
+    let panel = null;
+    makeButton(this, WIDTH - 80, 40, 120, 44, '設定', () => {
+      if (!panel) panel = openSettings(this, { onClose: () => { panel = null; } });
+    }, { size: 17 });
   }
 }

@@ -7,7 +7,7 @@ let nextEnemyId = 1;
 
 export function spawnEnemy(scene, type, progress = 0, hpScale = 1) {
   const def = ENEMIES[type];
-  const hp = Math.round(def.hp * (def.boss ? 1 : hpScale));
+  const hp = Math.round(def.hp * (def.boss ? (scene.rules?.bossHpMul ?? 1) : hpScale));
   const pos = scene.board.pointAt(progress);
   const shadow = scene.add.ellipse(0, 4, def.radius * 2.2, def.radius * 0.7, 0x000000, def.flying ? 0.18 : 0.3);
   const body = scene.add.image(0, 8, `enemy_${type}`).setOrigin(0.5, 1);
@@ -21,7 +21,7 @@ export function spawnEnemy(scene, type, progress = 0, hpScale = 1) {
     id: nextEnemyId++, type, def, hp, maxHp: hp, progress, x: pos.x, y: pos.y,
     stunUntil: 0, shield: 0, revealedUntil: 0, invisible: false, revealed: false, dead: false,
     spawnedAt: t, stealthOffset: Math.floor(scene.rng.next() * 3000),
-    nextAuraAt: t + 2000, nextRoarAt: t + (def.roar?.every ?? 0), knockReadyAt: 0,
+    nextAuraAt: t + 2000, nextRoarAt: t + roarEvery(scene, def), knockReadyAt: 0, thorn: 0,
     sprite, body, bar, shieldRing, baseScale: body.scaleX,
   };
   drawBar(enemy);
@@ -29,6 +29,10 @@ export function spawnEnemy(scene, type, progress = 0, hpScale = 1) {
   scene.onEnemySpawned?.(type);
   if (def.boss) scene.onBossSpawned(enemy);
   return enemy;
+}
+
+function roarEvery(scene, def) {
+  return scene.rules?.roarEvery ?? def.roar?.every ?? 0;
 }
 
 function drawBar(e) {
@@ -76,6 +80,15 @@ export function updateEnemies(scene, dt, t) {
             blocker.hp -= (def.dps ?? 8) * dt / 1000;
             scene.damageBlockerVisual(blocker);
             if (blocker.hp <= 0) scene.destroyBlocker(blocker, false);
+            // 法寶「鎮煞」：攻擊石敢當的妖魔每秒受 10 傷害（每累積 5 點結算一次）
+            if (scene.hasRelic?.('ward')) {
+              e.thorn += 10 * dt / 1000;
+              if (e.thorn >= 5) {
+                e.thorn -= 5;
+                damageEnemy(scene, e, 5, 'ward');
+                if (e.dead) continue;
+              }
+            }
           }
         }
       }
@@ -117,16 +130,20 @@ export function updateEnemies(scene, dt, t) {
 
     // 年獸：定期怒吼，讓附近的塔停擺。
     if (def.roar && t >= e.nextRoarAt) {
-      e.nextRoarAt = t + def.roar.every;
+      e.nextRoarAt = t + roarEvery(scene, def);
       scene.onBossRoar(e, def.roar);
     }
   }
   scene.enemies = scene.enemies.filter((e) => !e.dead);
 }
 
+const FIRE_SOURCES = new Set(['fire', 'firecracker', 'chain']);
+
 export function damageEnemy(scene, e, amount, source) {
   if (e.dead) return;
   let dmg = amount;
+  // 法寶「風火相生」：被風獅爺減速中的妖魔，受火符與鞭炮傷害 +50%
+  if (FIRE_SOURCES.has(source) && scene.hasRelic?.('windfire') && windSlowAt(scene, e.x, e.y, scene.simTime) > 0) dmg *= 1.5;
   if (e.def.boss && source === 'firecracker') {
     dmg *= 2;
     if (scene.simTime >= e.knockReadyAt) {
@@ -153,10 +170,10 @@ export function damageEnemy(scene, e, amount, source) {
     });
   }
   drawBar(e);
-  if (e.hp <= 0) killEnemy(scene, e);
+  if (e.hp <= 0) killEnemy(scene, e, source, amount);
 }
 
-function killEnemy(scene, e) {
+function killEnemy(scene, e, source, amount) {
   e.dead = true;
   scene.fx.puff(e.x, e.y, e.def.color, e.def.radius);
   audio.play('enemy_die');
@@ -168,4 +185,12 @@ function killEnemy(scene, e) {
     }
   }
   if (e.def.boss) scene.onBossDefeated(e);
+  // 法寶「鞭炮連環」：被鞭炮炸死的妖魔在原地再爆一次（一半傷害，不會再連鎖）
+  if (source === 'firecracker' && scene.hasRelic?.('chain')) {
+    const radius = 0.9 * TILE;
+    scene.fx.burst(e.x, e.y, radius, 0xffa03c, 260);
+    for (const other of [...scene.enemies]) {
+      if (!other.dead && Math.hypot(other.x - e.x, other.y - e.y) <= radius + other.def.radius * 0.5) damageEnemy(scene, other, amount * 0.5, 'chain');
+    }
+  }
 }

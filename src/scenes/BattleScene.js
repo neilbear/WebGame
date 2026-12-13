@@ -1,10 +1,14 @@
 import Phaser from 'phaser';
 import {
-  COLS, ROWS, TILE, FONT, ENERGY, HAND_SIZE, HAND_Y, TEMPLE_HP, PREP_MS, COLORS,
-  tileCenter, pointToTile, inMap, fitCamera, WIDTH, MAP_Y,
+  COLS, ROWS, TILE, FONT, ENERGY, HAND_SIZE, HAND_MAX, HAND_Y, TEMPLE_HP, MAX_TOWERS, PREP_MS, COLORS,
+  BURN_COOLDOWN_MS, EMPOWER_MS, tileCenter, pointToTile, inMap, fitCamera, WIDTH, MAP_Y,
 } from '../config.js';
-import { CARDS, STARTER_DECK, DEMO_EXTRA, cardCost } from '../data/cards.js';
-import { WAVES, buildSpawnSchedule, waveHpScale } from '../data/waves.js';
+import { CARDS, DEMO_EXTRA, cardCost } from '../data/cards.js';
+import { WAVES, buildSpawnSchedule, waveHpScale, waveFor } from '../data/waves.js';
+import { TEMPLES } from '../data/temples.js';
+import { difficultyRules } from '../data/difficulty.js';
+import { RELICS, RELIC_WAVES, rollRelics } from '../data/relics.js';
+import { saveRecord } from '../logic/records.js';
 import { createRng } from '../logic/rng.js';
 import { generatePath } from '../logic/pathgen.js';
 import { makeCard, startWavePile, playFromHand, fillHand } from '../logic/deck.js';
@@ -14,13 +18,14 @@ import { Fx } from '../game/Fx.js';
 import { spawnEnemy, updateEnemies } from '../game/Enemies.js';
 import {
   checkTowerPlacement, checkBlockerPlacement, placeTower, upgradeTower, placeBlocker, upgradeBlocker,
-  drawBlockerBar, updateTowers,
+  drawBlockerBar, updateTowers, updateTowerVisuals, empowerTower, repairBlocker, demolishTower, rangeOf, isEmpowered, doubleBlockers,
 } from '../game/Towers.js';
 import { castSpell, castInstant } from '../game/Spells.js';
 import { Hud } from '../ui/Hud.js';
 import { Hand } from '../ui/Hand.js';
 import { Overlays } from '../ui/Overlays.js';
 import { audio } from '../audio/Audio.js';
+import { openSettings } from '../ui/Settings.js';
 
 // 出牌時的聲音：塔與路障用落地聲，法術與即時卡各有自己的聲音。
 const CARD_SOUNDS = { fire: 'fire_spell', freeze: 'freeze_spell', thunder: 'thunder_spell', salt: 'salt', joss: 'coin', peace: 'heal', divine: 'draw' };
@@ -40,6 +45,9 @@ export class BattleScene extends Phaser.Scene {
   init(data) {
     this.demo = Boolean(data?.demo);
     this.seed = data?.seed ?? Math.floor(Math.random() * 1e9);
+    // 展示模式固定土地公廟、★1
+    this.templeId = !this.demo && TEMPLES[data?.temple] ? data.temple : 'tudi';
+    this.level = this.demo ? 1 : Math.min(5, Math.max(1, Number(data?.level) || 1));
   }
 
   create() {
@@ -55,13 +63,29 @@ export class BattleScene extends Phaser.Scene {
     this.simTime = 0;
     this.speed = 1;
     this.paused = false;
+    // 本局規則：廟、難度與法寶都透過這裡調整數值
+    this.rules = {
+      templeMax: TEMPLE_HP, handSize: HAND_SIZE, handMax: HAND_MAX, maxTowers: MAX_TOWERS,
+      energyMax: ENERGY.max, regenMs: ENERGY.regenMs, burnCooldown: BURN_COOLDOWN_MS, empowerMs: EMPOWER_MS,
+      hpMul: 1, bossHpMul: 1, roarEvery: null, everyMul: 1, extraElite: false,
+    };
+    const temple = TEMPLES[this.templeId];
+    Object.assign(this.rules, temple.rules, difficultyRules(this.level));
+    this.templeName = temple.name;
+    this.levelLabel = `★${this.level}`;
+    this.waveCount = WAVES.length;
+    this.relics = [];
+    this.burnReadyAt = 0;
+    this.settings = null;
     this.energy = ENERGY.start;
     this.energyAcc = 0;
-    this.templeHp = TEMPLE_HP;
+    this.templeHp = this.rules.templeMax;
     this.phase = 'prep';
     this.stats = { kills: 0, cardsPlayed: 0, startedAt: this.time.now };
-    this.master = STARTER_DECK.map((id) => makeCard(id));
+    this.master = temple.deck.map((id) => makeCard(id));
     if (this.demo) for (const id of DEMO_EXTRA) this.master.push(makeCard(id));
+    if (temple.tint) this.board.templeSprite.setTint(temple.tint);
+    this.board.templeLabel?.setText(temple.name);
     this.waveIndex = this.demo ? 4 : 0;
     this.firstPrep = true;
     this.schedule = [];
@@ -87,6 +111,8 @@ export class BattleScene extends Phaser.Scene {
     };
     this.game.events.on(Phaser.Core.Events.BLUR, this.onBlur);
     this.events.once('shutdown', () => this.game.events.off(Phaser.Core.Events.BLUR, this.onBlur));
+    // 展示模式從第 5 波開始，先送 2 個法寶（等於第 2、4 波已經選過）
+    if (this.demo) for (const id of rollRelics(this.rng, this.relics, 2)) this.gainRelic(id, { quiet: true });
     this.startPrep();
     if (import.meta.env.DEV) { window.__td = this; window.__CARDS = CARDS; }
   }
@@ -95,10 +121,10 @@ export class BattleScene extends Phaser.Scene {
   startPrep() {
     this.phase = 'prep';
     this.prepEndsAt = this.simTime + PREP_MS;
-    this.energy = this.demo && this.firstPrep ? ENERGY.max : ENERGY.start;
+    this.energy = this.demo && this.firstPrep ? this.rules.energyMax : ENERGY.start;
     this.firstPrep = false;
     this.energyAcc = 0;
-    this.pile = startWavePile(this.master, this.rng, HAND_SIZE);
+    this.pile = startWavePile(this.master, this.rng, this.rules.handSize);
     this.selectedUid = null;
     this.overlays.showPrep(this.waveIndex);
     audio.playMusic('bgm_prep');
@@ -150,10 +176,11 @@ export class BattleScene extends Phaser.Scene {
     if (this.phase !== 'prep') return;
     this.overlays.hidePrep();
     this.phase = 'combat';
-    const wave = WAVES[this.waveIndex];
+    const wave = this.waveDef(this.waveIndex);
     this.schedule = buildSpawnSchedule(wave);
     this.spawnCursor = 0;
     this.waveStartAt = this.simTime;
+    if (this.hasRelic('prosper')) this.energy = Math.min(this.rules.energyMax, this.energy + 2);
     this.overlays.banner(`第 ${this.waveIndex + 1} 波`, wave.name, wave.boss ? '#ff8a7a' : '#ffe3a3');
     this.advanceTutorial('combat');
     audio.play('wave_start');
@@ -163,19 +190,20 @@ export class BattleScene extends Phaser.Scene {
   onWaveCleared() {
     this.phase = 'reward';
     this.cancelSelection();
+    this.overlays.hideTowerMenu();
     const options = rollRewards(this.rng, this.master);
     if (import.meta.env.DEV) this.debugRewards = { options, pick: (i, uid) => this.applyRewardChoice(options[i], uid) };
     const show = () => this.overlays.showRewards(options, (opt) => {
       if (opt.type === 'add') {
         applyReward(this.master, opt);
         this.fx.toast(`「${CARDS[opt.cardId].name}」加入牌庫`);
-        this.nextWave();
+        this.afterCardReward();
         return;
       }
       this.overlays.showDeckPicker(this.master, opt.type, (uid) => {
         const result = applyReward(this.master, opt, uid);
         if (!result.ok) return this.fx.toast(REWARD_ERRORS[result.reason] ?? '無法選擇');
-        return this.nextWave();
+        return this.afterCardReward();
       }, show);
     });
     show();
@@ -183,8 +211,47 @@ export class BattleScene extends Phaser.Scene {
 
   applyRewardChoice(opt, uid) {
     const result = applyReward(this.master, opt, uid);
-    if (result.ok) this.nextWave();
+    if (result.ok) this.afterCardReward();
     return result.ok;
+  }
+
+  // 選完卡牌獎勵後：第 2、4、6 波還要選法寶
+  afterCardReward() {
+    if (this.debugRewards) this.debugRewards = null;
+    const options = RELIC_WAVES.includes(this.waveIndex) ? rollRelics(this.rng, this.relics) : [];
+    if (!options.length) {
+      this.nextWave();
+      return;
+    }
+    const pick = (id) => {
+      this.debugRelics = null;
+      this.gainRelic(id);
+      this.nextWave();
+    };
+    if (import.meta.env.DEV) this.debugRelics = { options, pick: (i) => pick(options[i]) };
+    this.overlays.showRelics(options, pick);
+  }
+
+  gainRelic(id, { quiet = false } = {}) {
+    if (!RELICS[id] || this.hasRelic(id)) return;
+    this.relics.push(id);
+    const { rules } = this;
+    if (id === 'prosper') rules.energyMax += 3;
+    if (id === 'goldbody') {
+      rules.templeMax += 5;
+      this.templeHp = Math.min(rules.templeMax, this.templeHp + 5);
+    }
+    if (id === 'ward') doubleBlockers(this);
+    if (id === 'furnace') {
+      rules.burnCooldown = 1000;
+      this.burnReadyAt = Math.min(this.burnReadyAt, this.simTime + 1000);
+    }
+    if (id === 'divine') rules.empowerMs = 25000;
+    if (!quiet) this.fx.toast(`得到法寶「${RELICS[id].name}」`);
+  }
+
+  waveDef(index) {
+    return waveFor(index, this.rules);
   }
 
   nextWave() {
@@ -197,19 +264,24 @@ export class BattleScene extends Phaser.Scene {
     if (this.phase === 'end') return;
     this.phase = 'end';
     this.cancelSelection();
+    this.overlays.hideTowerMenu();
     const secs = Math.round((this.time.now - this.stats.startedAt) / 1000);
+    const newRecord = win && !this.demo && saveRecord(this.templeId, this.level);
     const lines = [
       reason,
-      `抵達第 ${this.waveIndex + 1} 波 · 擊倒 ${this.stats.kills} 隻妖魔 · 出牌 ${this.stats.cardsPlayed} 張`,
+      `${this.templeName} ${this.levelLabel} · 抵達第 ${this.waveIndex + 1} 波 · 擊倒 ${this.stats.kills} 隻妖魔 · 出牌 ${this.stats.cardsPlayed} 張`,
+      `法寶：${this.relics.length ? this.relics.map((id) => RELICS[id].name).join('、') : '無'}`,
       `用時 ${Math.floor(secs / 60)} 分 ${secs % 60} 秒${this.demo ? '（展示模式）' : ''}`,
     ];
+    if (newRecord) lines.push(`新紀錄！${this.templeName}最高 ${this.levelLabel}`);
     audio.stopMusic();
     audio.play(win ? 'victory' : 'defeat');
-    this.overlays.showEnd(win, lines, () => this.scene.restart({ demo: this.demo }), () => this.scene.start('Menu'));
+    const again = { demo: this.demo, temple: this.templeId, level: this.level };
+    this.overlays.showEnd(win, lines, () => this.scene.restart(again), () => this.scene.start('Menu'));
   }
 
   currentHpScale() {
-    return waveHpScale(this.waveIndex);
+    return waveHpScale(this.waveIndex) * this.rules.hpMul;
   }
 
   remainingEnemies() {
@@ -234,16 +306,18 @@ export class BattleScene extends Phaser.Scene {
         }
       }
     }
+    updateTowerVisuals(this, this.simTime);
     this.hud.update();
     this.hand.update();
     this.updatePreview();
   }
 
   tickCombat(dt) {
-    if (this.energy < ENERGY.max) {
+    const { energyMax, regenMs } = this.rules;
+    if (this.energy < energyMax) {
       this.energyAcc += dt;
-      while (this.energyAcc >= ENERGY.regenMs && this.energy < ENERGY.max) {
-        this.energyAcc -= ENERGY.regenMs;
+      while (this.energyAcc >= regenMs && this.energy < energyMax) {
+        this.energyAcc -= regenMs;
         this.energy += 1;
       }
     } else {
@@ -268,14 +342,14 @@ export class BattleScene extends Phaser.Scene {
     const temple = tileCenter(this.board.temple.c, this.board.temple.r);
     if (enemy.def.boss) {
       this.templeHp = 0;
-      this.endGame(false, '年獸闖進了土地公廟！');
+      this.endGame(false, `年獸闖進了${this.templeName}！`);
       return;
     }
     this.templeHp = Math.max(0, this.templeHp - enemy.def.leak);
     audio.play('leak');
     this.cameras.main.shake(120, 0.004);
     this.fx.floatText(temple.x, temple.y - 30, `-${enemy.def.leak}`, '#ff6b5a', 20);
-    if (this.templeHp <= 0) this.endGame(false, '土地公廟被妖魔攻破了。');
+    if (this.templeHp <= 0) this.endGame(false, `${this.templeName}被妖魔攻破了。`);
   }
 
   onBossSpawned() {
@@ -327,12 +401,23 @@ export class BattleScene extends Phaser.Scene {
     return this.pile?.hand.find((c) => c.uid === uid) ?? null;
   }
 
+  hasRelic(id) {
+    return this.relics.includes(id);
+  }
+
+  // 實際費用：卡牌升級 -1，法寶「符咒精通」讓法術再 -1（最低 1）。
+  costOf(card) {
+    let cost = cardCost(card);
+    if (this.hasRelic('talisman') && CARDS[card.id].kind === 'spell' && cost > 1) cost -= 1;
+    return cost;
+  }
+
   tryPlay(uid, x, y) {
     if (!this.canPlayCards()) return false;
     const card = this.handCard(uid);
     if (!card) return false;
     const def = CARDS[card.id];
-    const cost = cardCost(card);
+    const cost = this.costOf(card);
     if (cost > this.energy) {
       this.fx.toast(`香火不足：需要 ${cost}`);
       return false;
@@ -351,7 +436,11 @@ export class BattleScene extends Phaser.Scene {
           this.fx.toast(check.reason);
           return false;
         }
-        if (def.kind === 'tower') apply = () => (check.upgrade ? upgradeTower(this, check.upgrade) : placeTower(this, card.id, tile.c, tile.r));
+        if (def.kind === 'tower') {
+          if (check.empower) apply = () => empowerTower(this, check.empower);
+          else if (check.upgrade) apply = () => upgradeTower(this, check.upgrade, cost);
+          else apply = () => placeTower(this, card.id, tile.c, tile.r, cost);
+        } else if (check.repair) apply = () => repairBlocker(this, check.repair);
         else apply = () => (check.upgrade ? upgradeBlocker(this, check.upgrade) : placeBlocker(this, tile.c, tile.r));
       }
     }
@@ -360,14 +449,64 @@ export class BattleScene extends Phaser.Scene {
     apply();
     if (def.kind === 'tower') this.advanceTutorial('placed');
     playCardSound(card.id, def.kind);
-    fillHand(this.pile, this.rng, HAND_SIZE);
+    fillHand(this.pile, this.rng, this.rules.handSize);
     this.selectedUid = null;
     this.stats.cardsPlayed += 1;
     return true;
   }
 
+  // 金爐：把用不到的牌燒掉換一張新牌，有冷卻時間。
+  burnLeftMs() {
+    return Math.max(0, this.burnReadyAt - this.simTime);
+  }
+
+  burnCard(uid) {
+    if (!this.canPlayCards()) return false;
+    const card = this.handCard(uid);
+    if (!card) return false;
+    const left = this.burnLeftMs();
+    if (left > 0) {
+      this.fx.toast(`金爐還在燒，${Math.ceil(left / 1000)} 秒後才能再燒`);
+      return false;
+    }
+    playFromHand(this.pile, uid);
+    const before = this.pile.hand.length;
+    fillHand(this.pile, this.rng, this.rules.handSize);
+    this.burnReadyAt = this.simTime + this.rules.burnCooldown;
+    if (this.hasRelic('furnace')) this.energy = Math.min(this.rules.energyMax, this.energy + 1); // 法寶「金爐旺火」
+    this.selectedUid = null;
+    this.stats.burned = (this.stats.burned ?? 0) + 1;
+    audio.play('card_play');
+    this.hand.burnFx(this.pile.hand.length > before);
+    return true;
+  }
+
+  demolish(tower) {
+    if (!this.canPlayCards() || tower.removed) return;
+    demolishTower(this, tower);
+    this.overlays.hideTowerMenu();
+  }
+
+  towerAt(c, r) {
+    return this.towers.find((t) => t.c === c && t.r === r) ?? null;
+  }
+
+  openSettings() {
+    if (this.settings) return;
+    const pausedBySettings = (this.phase === 'prep' || this.phase === 'combat') && !this.paused;
+    if (pausedBySettings) this.togglePause();
+    this.cancelSelection();
+    this.settings = openSettings(this, {
+      onClose: () => {
+        this.settings = null;
+        if (pausedBySettings && this.paused) this.togglePause();
+      },
+    });
+  }
+
   beginCardPress(uid, pointer) {
     if (!this.canPlayCards()) return;
+    this.overlays.hideTowerMenu();
     this.drag = { uid, x0: pointer.worldX, y0: pointer.worldY, moved: false };
   }
 
@@ -405,6 +544,7 @@ export class BattleScene extends Phaser.Scene {
         this.ghost = null;
         if (moved) {
           if (p.y < HAND_Y) this.tryPlay(uid, p.x, p.y);
+          else if (this.hand.isOverBurner(p.x, p.y)) this.burnCard(uid);
           return;
         }
         const card = this.handCard(uid);
@@ -413,9 +553,20 @@ export class BattleScene extends Phaser.Scene {
         else this.selectedUid = this.selectedUid === uid ? null : uid;
         return;
       }
-      if (this.selectedUid && inMap(p.x, p.y)) this.tryPlay(this.selectedUid, p.x, p.y);
+      if (this.selectedUid && inMap(p.x, p.y)) {
+        this.tryPlay(this.selectedUid, p.x, p.y);
+        return;
+      }
+      // 沒有選牌時點守護：打開拆除選單
+      if (!this.selectedUid && inMap(p.x, p.y) && this.canPlayCards()) {
+        const tile = pointToTile(p.x, p.y);
+        const tower = tile && this.towerAt(tile.c, tile.r);
+        if (tower) this.overlays.showTowerMenu(tower);
+        else this.overlays.hideTowerMenu();
+      }
     });
     this.input.keyboard.on('keydown', (ev) => {
+      if (this.settings) return; // 設定面板開著時，只處理面板自己的按鍵
       if (ev.code === 'Space') {
         ev.preventDefault();
         this.togglePause();
@@ -427,7 +578,8 @@ export class BattleScene extends Phaser.Scene {
         this.toggleMute();
       } else if (ev.key === 'Escape') {
         this.cancelSelection();
-      } else if (/^[1-6]$/.test(ev.key) && this.canPlayCards()) {
+        this.overlays.hideTowerMenu();
+      } else if (/^[1-7]$/.test(ev.key) && this.canPlayCards()) {
         const card = this.pile?.hand[Number(ev.key) - 1];
         if (!card) return;
         if (CARDS[card.id].kind === 'instant') this.tryPlay(card.uid, 0, 0);
@@ -485,7 +637,7 @@ export class BattleScene extends Phaser.Scene {
     if (card && this.canPlayCards()) {
       if (!inMap(p.x, p.y)) return;
       const def = CARDS[card.id];
-      const affordable = cardCost(card) <= this.energy;
+      const affordable = this.costOf(card) <= this.energy;
       if (def.kind === 'spell') {
         g.fillStyle(def.color, 0.18).fillCircle(p.x, p.y, def.spell.radius * TILE);
         g.lineStyle(2, affordable ? def.color : COLORS.bad, 0.9).strokeCircle(p.x, p.y, def.spell.radius * TILE);
@@ -507,10 +659,14 @@ export class BattleScene extends Phaser.Scene {
         const c = tileCenter(tile.c, tile.r);
         g.fillStyle(ok ? COLORS.ok : COLORS.bad, 0.3).fillRect(c.x - TILE / 2, c.y - TILE / 2, TILE, TILE);
         g.lineStyle(2, ok ? COLORS.ok : COLORS.bad, 0.9).strokeRect(c.x - TILE / 2, c.y - TILE / 2, TILE, TILE);
-        const range = def.tower?.range;
+        const range = def.tower?.range && rangeOf(this, def.tower);
         if (range) g.lineStyle(2, 0xffffff, 0.5).strokeCircle(c.x, c.y, range * TILE);
         if (check.upgrade) {
           this.hoverText.setText(`升級到 Lv${check.upgrade.level + 1}`).setPosition(c.x + 34, c.y - 30).setVisible(true);
+        } else if (check.empower) {
+          this.hoverText.setText(`發動神威：${this.rules.empowerMs / 1000} 秒內效果加倍`).setPosition(c.x + 34, c.y - 30).setVisible(true);
+        } else if (check.repair) {
+          this.hoverText.setText('神威：石敢當修回全滿').setPosition(c.x + 34, c.y - 30).setVisible(true);
         } else if (!check.ok) {
           this.hoverText.setText(check.reason).setPosition(c.x + 34, c.y - 30).setVisible(true);
         }
@@ -521,9 +677,14 @@ export class BattleScene extends Phaser.Scene {
     const tile = pointToTile(p.x, p.y);
     const tower = this.towers.find((t) => t.c === tile.c && t.r === tile.r);
     if (tower) {
-      if (tower.spec.range) g.lineStyle(2, 0xffffff, 0.45).strokeCircle(tower.x, tower.y, tower.spec.range * TILE);
-      this.hoverText.setText(`${tower.card.name} Lv${tower.level}${tower.haste ? `　攻速 +${Math.round(tower.haste * 100)}%` : ''}`)
-        .setPosition(tower.x + 34, tower.y - 30).setVisible(true);
+      if (tower.spec.range) g.lineStyle(2, 0xffffff, 0.45).strokeCircle(tower.x, tower.y, rangeOf(this, tower.spec) * TILE);
+      const extra = [];
+      if (tower.haste) extra.push(`攻速 +${Math.round(tower.haste * 100)}%`);
+      if (isEmpowered(this, tower)) extra.push(`神威 ${Math.ceil((tower.empoweredUntil - this.simTime) / 1000)} 秒`);
+      else if (tower.level >= 3) extra.push('再疊同卡可發動神威');
+      if (!this.overlays.towerMenu) extra.push('點一下可拆除');
+      this.hoverText.setText(`${tower.card.name} Lv${tower.level}　${extra.join('　')}`)
+        .setPosition(Math.min(tower.x + 34, WIDTH - this.hoverText.width - 8), tower.y - 30).setVisible(true);
     }
   }
 }

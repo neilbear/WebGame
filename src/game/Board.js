@@ -123,7 +123,9 @@ export class Board {
     scene.add.ellipse(tx, tc.y + 26, 92, 22, 0x000000, 0.3).setDepth(2);
     this.templeSprite = scene.add.image(tx, tc.y + 30, 'temple').setOrigin(0.5, 1).setDepth(5 + tc.y / 1000);
     this.templeSprite.setScale(100 / this.templeSprite.width);
-    scene.add.text(Math.min(tx, WIDTH - 40), tc.y - 70, '土地公廟', {
+    // 廟在最上排時標籤放到廟下方，避免被狀態列蓋住
+    const labelY = tc.y - 70 < MAP_Y + 10 ? tc.y + 40 : tc.y - 70;
+    this.templeLabel = scene.add.text(Math.min(tx, WIDTH - 40), labelY, '土地公廟', {
       fontFamily: scene.fontFamily, fontSize: '13px', color: '#ffe3a3', stroke: '#3a1410', strokeThickness: 4,
     }).setOrigin(0.5).setDepth(8);
     const start = this.points[1];

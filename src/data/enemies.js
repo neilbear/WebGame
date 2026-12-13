@@ -16,7 +16,7 @@ export const ENEMIES = {
     shieldAura: { radius: 1.6, amount: 25, every: 5000 },
   },
   nian: {
-    name: '年獸', hp: 3600, speed: 0.45, leak: 999, size: 124, radius: 30, color: 0xc0392b, glyph: '年', boss: true,
+    name: '年獸', hp: 4200, speed: 0.45, leak: 999, size: 124, radius: 30, color: 0xc0392b, glyph: '年', boss: true,
     roar: { every: 15000, radius: 2.5, disableMs: 3000 },
     knockback: 0.3, knockbackCooldown: 2000,
   },

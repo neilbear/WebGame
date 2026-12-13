@@ -11,13 +11,15 @@ factory.text = function text(x, y, content, style = {}) {
 import { MenuScene } from './scenes/MenuScene.js';
 import { BattleScene } from './scenes/BattleScene.js';
 import { MusicLoaderScene } from './scenes/MusicLoaderScene.js';
+import { SelectScene } from './scenes/SelectScene.js';
 
-new Phaser.Game({
+const game = new Phaser.Game({
   type: Phaser.AUTO,
   parent: 'game',
   width: WIDTH * RENDER_SCALE,
   height: HEIGHT * RENDER_SCALE,
   backgroundColor: '#161b26',
   scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
-  scene: [BootScene, MenuScene, BattleScene, MusicLoaderScene],
+  scene: [BootScene, MenuScene, SelectScene, BattleScene, MusicLoaderScene],
 });
+if (import.meta.env.DEV) window.__game = game;

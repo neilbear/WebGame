@@ -1,4 +1,4 @@
-import { TILE, ENERGY, HAND_MAX, TEMPLE_HP } from '../config.js';
+import { TILE } from '../config.js';
 import { CARDS } from '../data/cards.js';
 import { damageEnemy, isTargetable } from './Enemies.js';
 import { drawOne } from '../logic/deck.js';
@@ -47,16 +47,17 @@ export function castSpell(scene, cardId, x, y) {
 export function castInstant(scene, cardId) {
   const spec = CARDS[cardId].instant;
   if (spec.energy) {
-    scene.energy = Math.min(ENERGY.max, scene.energy + spec.energy);
+    scene.energy = Math.min(scene.rules.energyMax, scene.energy + spec.energy);
     scene.fx.toast(`燒金紙：香火 +${spec.energy}`);
   }
   if (spec.heal) {
-    scene.templeHp = Math.min(TEMPLE_HP, scene.templeHp + spec.heal);
-    scene.fx.toast(`平安符：土地公廟恢復 ${spec.heal} 點生命`);
+    scene.templeHp = Math.min(scene.rules.templeMax, scene.templeHp + spec.heal);
+    scene.fx.toast(`平安符：${scene.templeName} 恢復 ${spec.heal} 點生命`);
   }
   if (spec.draw) {
     let drawn = 0;
-    for (let i = 0; i < spec.draw && scene.pile.hand.length < HAND_MAX; i += 1) {
+    const count = scene.hasRelic?.('fortune') ? 3 : spec.draw; // 法寶「籤王」
+    for (let i = 0; i < count && scene.pile.hand.length < scene.rules.handMax; i += 1) {
       if (drawOne(scene.pile, scene.rng)) drawn += 1;
     }
     scene.fx.toast(drawn ? `求籤：抽了 ${drawn} 張牌` : '求籤：手牌已滿');

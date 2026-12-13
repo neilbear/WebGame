@@ -72,6 +72,9 @@ export class Fx {
   }
 
   toast(text) {
+    // 整備面板開著時，提示改到面板下方，避免蓋住標題
+    const overlays = this.scene.overlays;
+    this.toastText.setY(overlays?.prep ? overlays.prepBottom + 8 : MAP_Y + 14);
     this.toastText.setText(text).setVisible(true).setAlpha(1);
     this.scene.tweens.killTweensOf(this.toastText);
     this.scene.tweens.add({ targets: this.toastText, alpha: 0, delay: 1600, duration: 400, onComplete: () => this.toastText.setVisible(false) });

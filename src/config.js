@@ -31,6 +31,8 @@ export const MAX_TOWERS = 10;
 export const MAX_LEVEL = 3;
 export const TEMPLE_HP = 20;
 export const PREP_MS = 12000; // 每波開戰前的整備倒數
+export const BURN_COOLDOWN_MS = 4000; // 金爐燒牌冷卻
+export const EMPOWER_MS = 15000; // 神威持續時間
 
 export const COLORS = {
   bg: 0x161b26,

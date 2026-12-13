@@ -54,13 +54,14 @@ export function createCardFace(scene, card, { w = 110, hotkey = null } = {}) {
   const ty = top + L.text.y * h;
   const tw = L.text.w * w;
   const th = L.text.h * h;
-  if (w >= 100) items.push(scene.add.text(tx + tw / 2, ty + th / 2, full ? def.desc : def.short, {
+  if (w >= 90) items.push(scene.add.text(tx + tw / 2, ty + th / 2, full ? def.desc : def.short, {
     fontFamily: scene.fontFamily,
     fontSize: `${full ? Math.round(w * 0.072) : Math.max(11, Math.round(w * 0.105))}px`,
     color: '#3a2a1a', align: 'center', fontStyle: full ? 'normal' : 'bold',
     wordWrap: { width: tw - 4, useAdvancedWrap: true }, lineSpacing: 2,
   }).setOrigin(0.5));
-  items.push(scene.add.text(left + L.coin.x * w, top + L.coin.y * h, String(cardCost(card)), {
+  const cost = scene.costOf ? scene.costOf(card) : cardCost(card);
+  items.push(scene.add.text(left + L.coin.x * w, top + L.coin.y * h, String(cost), {
     fontFamily: scene.fontFamily, fontSize: `${Math.round(w * 0.17)}px`, color: card.plus ? '#1d5a12' : '#4a2200', fontStyle: 'bold',
     stroke: '#fff2c4', strokeThickness: 3,
   }).setOrigin(0.5));

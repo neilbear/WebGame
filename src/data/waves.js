@@ -62,7 +62,17 @@ export const WAVES = [
 
 // 一般妖魔血量逐波提高；Boss 不套用。
 export function waveHpScale(waveIndex) {
-  return 1 + 0.18 * waveIndex;
+  return 1 + 0.26 * waveIndex;
+}
+
+// 套用難度：出怪間隔縮短、第 4 波多一隻鬼王。
+export function waveFor(index, rules = {}) {
+  const wave = WAVES[index];
+  if (!wave) return wave;
+  const everyMul = rules.everyMul ?? 1;
+  const groups = wave.groups.map((g) => ({ ...g, every: g.every ? Math.round(g.every * everyMul) : g.every }));
+  if (rules.extraElite && index === 3) groups.push({ type: 'ghostking', count: 1, start: 16000 });
+  return { ...wave, groups };
 }
 
 // 攤平成依時間排序的出怪清單。

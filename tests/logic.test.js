@@ -77,3 +77,68 @@ test('8 波，第 4 波精英、第 8 波 Boss，出怪表依時間排序', () =
     for (let i = 1; i < schedule.length; i += 1) assert.ok(schedule[i].at >= schedule[i - 1].at);
   }
 });
+
+// ---------- 法寶、廟、難度 ----------
+import { RELICS, RELIC_WAVES, rollRelics } from '../src/data/relics.js';
+import { TEMPLES, TEMPLE_ORDER } from '../src/data/temples.js';
+import { LEVELS, difficultyRules } from '../src/data/difficulty.js';
+import { waveFor } from '../src/data/waves.js';
+import { CARDS } from '../src/data/cards.js';
+
+test('法寶：12 個，每次三選一不重複，也不會出現已經拿到的', () => {
+  assert.equal(Object.keys(RELICS).length, 12);
+  assert.deepEqual(RELIC_WAVES, [1, 3, 5]);
+  for (let seed = 1; seed <= 100; seed += 1) {
+    const rng = createRng(seed);
+    const owned = [];
+    for (let round = 0; round < RELIC_WAVES.length; round += 1) {
+      const options = rollRelics(rng, owned);
+      assert.equal(options.length, 3);
+      assert.equal(new Set(options).size, 3);
+      for (const id of options) {
+        assert.ok(RELICS[id]);
+        assert.ok(!owned.includes(id));
+      }
+      owned.push(options[0]);
+    }
+  }
+});
+
+test('三座廟：牌組都是 8 張有效卡，規則欄位正確', () => {
+  assert.deepEqual(TEMPLE_ORDER, ['tudi', 'chenghuang', 'mazu']);
+  for (const id of TEMPLE_ORDER) {
+    const temple = TEMPLES[id];
+    assert.equal(temple.deck.length, 8, id);
+    for (const cardId of temple.deck) assert.ok(CARDS[cardId], `${id} 有不存在的卡 ${cardId}`);
+  }
+  assert.equal(TEMPLES.tudi.rules.templeMax, 25);
+  assert.equal(TEMPLES.chenghuang.rules.handSize, 5);
+  assert.equal(TEMPLES.mazu.rules.maxTowers, 12);
+});
+
+test('年獸等級：效果逐級累加', () => {
+  assert.equal(LEVELS.length, 5);
+  const r1 = difficultyRules(1);
+  assert.equal(r1.hpMul, 1);
+  assert.equal(r1.regenMs, undefined);
+  const r3 = difficultyRules(3);
+  assert.equal(r3.hpMul, 1.2);
+  assert.equal(r3.regenMs, 1550);
+  assert.equal(r3.extraElite, false);
+  const r5 = difficultyRules(5);
+  assert.equal(r5.hpMul, 1.2);
+  assert.equal(r5.regenMs, 1550);
+  assert.equal(r5.extraElite, true);
+  assert.equal(r5.everyMul, 0.8);
+  assert.equal(r5.bossHpMul, 1.8);
+  assert.equal(r5.roarEvery, 8000);
+});
+
+test('★4 以上：第 4 波多一隻鬼王，出怪間隔縮短', () => {
+  const normal = waveFor(3, difficultyRules(1));
+  const hard = waveFor(3, difficultyRules(4));
+  const kings = (w) => w.groups.filter((g) => g.type === 'ghostking').reduce((n, g) => n + g.count, 0);
+  assert.equal(kings(hard), kings(normal) + 1);
+  assert.equal(hard.groups[0].every, Math.round(normal.groups[0].every * 0.8));
+  assert.equal(kings(waveFor(2, difficultyRules(4))), kings(waveFor(2, difficultyRules(1))));
+});

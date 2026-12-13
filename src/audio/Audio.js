@@ -1,6 +1,6 @@
 import { AUDIO } from '../generated/audio.js';
 
-// 聲音管理：有 Suno 檔案（public/audio/，清單見 src/generated/audio.js）就播檔案，
+// 聲音管理：有音檔（public/audio/，清單見 src/generated/audio.js）就播檔案，
 // 沒有的音效改用 Web Audio 即時合成的備用聲音；配樂沒有檔案就不播。
 const THROTTLE_MS = { lion_bite: 90, enemy_die: 60, firecracker: 110, wind: 400, mirror_beam: 120 };
 // 各音效的相對音量：越常出現的越小聲
@@ -8,6 +8,7 @@ const SFX_VOLUME = { click: 0.5, card_play: 0.7, place_tower: 0.43, upgrade: 0.4
 const STORAGE_KEY = 'temple-defense-audio';
 const FIRST_MUSIC = 'bgm_prep';
 const MUSIC_VOLUME = 0.45;
+const DEFAULT_VOLUMES = { master: 1, music: 1, sfx: 1 };
 
 // 音樂淡入淡出用獨立計時器，不綁在場景的動畫系統上：
 // 換場景或重玩時場景動畫會被清掉，綁在上面會讓舊曲停不下來，或對已銷毀的曲目設定音量而當掉。
@@ -38,11 +39,39 @@ class AudioManager {
     this.lastPlayed = new Map();
     this.musicKey = null;
     this.music = null;
+    this.volumes = { ...DEFAULT_VOLUMES };
     try {
-      this.muted = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? '{}').muted === true;
+      const saved = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? '{}');
+      this.muted = saved.muted === true;
+      for (const kind of Object.keys(DEFAULT_VOLUMES)) {
+        const v = Number(saved.volumes?.[kind]);
+        if (Number.isFinite(v)) this.volumes[kind] = Math.min(1, Math.max(0, v));
+      }
     } catch {
       this.muted = false;
     }
+  }
+
+  save() {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ muted: this.muted, volumes: this.volumes }));
+    } catch {
+      // 某些瀏覽器環境無法寫入 localStorage，只影響記住設定
+    }
+  }
+
+  // 音量設定：kind 為 master（總音量）、music、sfx，值 0–1。
+  setVolume(kind, value) {
+    this.volumes[kind] = Math.min(1, Math.max(0, value));
+    this.save();
+    if (this.music && kind !== 'sfx') {
+      clearInterval(this.music.fadeTimer);
+      this.music.setVolume(this.musicTarget());
+    }
+  }
+
+  musicTarget() {
+    return MUSIC_VOLUME * this.volumes.master * this.volumes.music;
   }
 
   // Boot 場景只載入音效和第一首配樂（主選單用），其他配樂交給背景載入，遊戲可以更快開好。
@@ -70,11 +99,7 @@ class AudioManager {
   toggleMute() {
     this.muted = !this.muted;
     if (this.scene) this.scene.sound.mute = this.muted;
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ muted: this.muted }));
-    } catch {
-      // 某些瀏覽器環境無法寫入 localStorage，只影響記住設定
-    }
+    this.save();
     return this.muted;
   }
 
@@ -84,7 +109,8 @@ class AudioManager {
     const gap = THROTTLE_MS[key] ?? 40;
     if (now - (this.lastPlayed.get(key) ?? -Infinity) < gap) return;
     this.lastPlayed.set(key, now);
-    const volume = SFX_VOLUME[key] ?? 0.7;
+    const volume = (SFX_VOLUME[key] ?? 0.7) * this.volumes.master * this.volumes.sfx;
+    if (volume < 0.001) return;
     if (AUDIO.sfx[key] && this.scene.cache.audio.exists(key)) {
       this.scene.sound.play(key, { volume });
       return;
@@ -105,7 +131,7 @@ class AudioManager {
     if (!key || this.music || !this.scene || !AUDIO.music[key] || !this.scene.cache.audio.exists(key)) return;
     this.music = this.scene.sound.add(key, { loop: true, volume: 0 });
     this.music.play();
-    fade(this.music, 0, MUSIC_VOLUME, 800);
+    fade(this.music, 0, this.musicTarget(), 800);
   }
 
   stopMusic() {
